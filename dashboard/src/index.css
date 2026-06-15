@@ -1,0 +1,61 @@
+@import "tailwindcss";
+
+:root {
+  --atlas-primary: #6366f1;
+  --atlas-secondary: #22d3ee;
+  --atlas-success: #10b981;
+  --atlas-warning: #f59e0b;
+  --atlas-danger: #ef4444;
+  --atlas-bg: #0f0f23;
+  --atlas-surface: #1a1a3e;
+  --atlas-border: #2d2d5e;
+}
+
+body {
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  background: var(--atlas-bg);
+  color: #e2e8f0;
+}
+
+/* Custom scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+}
+::-webkit-scrollbar-track {
+  background: var(--atlas-bg);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--atlas-border);
+  border-radius: 3px;
+}
+
+/* Glow effects */
+.glow-green {
+  box-shadow: 0 0 8px rgba(16, 185, 129, 0.4);
+}
+.glow-red {
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.4);
+}
+.glow-blue {
+  box-shadow: 0 0 8px rgba(99, 102, 241, 0.4);
+}
+.glow-yellow {
+  box-shadow: 0 0 8px rgba(245, 158, 11, 0.4);
+}
+
+/* Pulse animation for live indicators */
+@keyframes pulse-dot {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.5; }
+}
+.animate-pulse-dot {
+  animation: pulse-dot 2s ease-in-out infinite;
+}
+
+/* Grid pattern background */
+.grid-bg {
+  background-image: 
+    linear-gradient(rgba(99, 102, 241, 0.03) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(99, 102, 241, 0.03) 1px, transparent 1px);
+  background-size: 40px 40px;
+}

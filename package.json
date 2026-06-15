@@ -1,0 +1,10 @@
+{
+  "name": "atlasdba",
+  "version": "1.0.0",
+  "description": "Geo-Distributed Vector Database for Planet-Scale Semantic Search",
+  "private": true,
+  "scripts": {
+    "build:dashboard": "cd dashboard && npm install && npm run build",
+    "start": "cd backend && uvicorn main:app --host 0.0.0.0 --port 8000"
+  }
+}
