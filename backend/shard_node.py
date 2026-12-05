@@ -157,7 +157,7 @@ class PersistentShard:
                     if previous[1] != vector_blob or previous[2] != metadata_json:
                         raise ValueError("request_id was already used with a different payload")
                     return {
-                        "node_id": int(previous[0]),
+                        "local_id": int(previous[0]),
                         "request_id": request_id,
                         "status": "already_inserted",
                     }
@@ -182,9 +182,9 @@ class PersistentShard:
             except Exception as exc:
                 self._failed = f"graph update failed after durable commit: {exc}"
                 raise RuntimeError(self._failed) from exc
-            return {"node_id": durable_id, "request_id": request_id, "status": "inserted"}
+            return {"local_id": durable_id, "request_id": request_id, "status": "inserted"}
 
-    def search(self, query_values: list[float], top_k: int, ef: int) -> list[dict]:
+    def search(self, query_values: list[float], top_k: int, ef: int) -> tuple[int, list[dict]]:
         query = np.asarray(query_values, dtype=np.float32)
         if query.shape != (self.dimensions,):
             raise ValueError(f"expected query with {self.dimensions} dimensions")
@@ -194,14 +194,15 @@ class PersistentShard:
             if self._failed:
                 raise RuntimeError(f"node is unready: {self._failed}")
             results = self.index.search(query, k=top_k, ef=ef)
-            return [
+            payload = [
                 {
-                    "node_id": self._internal_to_durable[internal_id],
+                    "local_id": self._internal_to_durable[internal_id],
                     "distance": float(distance),
                     "metadata": self.index.metadata.get(internal_id, {}),
                 }
                 for distance, internal_id in results
             ]
+            return self.index.current_count, payload
 
 
 def create_node_app(store: PersistentShard, shutdown_token: str) -> FastAPI:
@@ -236,10 +237,11 @@ def create_node_app(store: PersistentShard, shutdown_token: str) -> FastAPI:
     @app.post("/search")
     async def search(request: SearchRequest):
         try:
+            vector_count, results = store.search(request.query, request.top_k, request.ef)
             return {
                 "node_id": store.node_id,
-                "vector_count": store.index.current_count,
-                "results": store.search(request.query, request.top_k, request.ef),
+                "vector_count": vector_count,
+                "results": results,
             }
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc

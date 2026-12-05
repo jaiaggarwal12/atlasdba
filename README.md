@@ -60,10 +60,26 @@ The default `backend/main.py` app and React dashboard still use the in-process s
 .venv/bin/python backend/local_cluster.py --nodes 3 --dimensions 128 --data-dir .local-cluster --port 8001
 ```
 
-The coordinator and workers bind only to `127.0.0.1`. Open `http://127.0.0.1:8001/docs` for the local API. `POST /vectors/insert` accepts a caller-supplied `request_id`, a vector, and optional metadata; reuse the same request ID and payload when retrying an insert after a timeout. The coordinator deterministically maps that ID to one worker (one replica), persists it to that worker's `vectors.sqlite3`, then updates the in-memory graph. `POST /vectors/search` fans a query out concurrently to every worker and merges local top-k results. If any worker is unavailable, the coordinator returns HTTP 503 with failed node IDs and withholds partial search results.
+The coordinator and workers bind only to `127.0.0.1`. Open `http://127.0.0.1:8001/docs` for the local API. `POST /vectors/insert` accepts a caller-supplied `request_id`, a vector, and optional metadata; reuse the same request ID and payload when retrying an insert after a timeout. The coordinator deterministically maps that ID to one worker, persists it to that worker's `vectors.sqlite3`, then updates the in-memory graph. Insert responses include `shard_id`, shard-local integer `local_id`, and globally distinguishable `vector_id` in the form `shard_id:local_id` (for example, `node-0:1`). The ID is stable across restart while the shard topology is unchanged. `POST /vectors/search` fans a query out concurrently to every worker and merges local top-k results. If any worker is unavailable or returns an invalid response, the coordinator returns HTTP 503 with failed node IDs and withholds partial search results.
 
-Each worker is a separate OS process and has a separate SQLite file under `.local-cluster/node-N/`. SQLite is the durable source; the HNSW-style graph is rebuilt from committed rows at worker startup. Stopping and restarting a worker on the same host recovers acknowledged writes. The test suite exercises this through actual worker processes and HTTP requests. Changing the configured node count changes the request-ID modulo routing, so this is not consistent hashing. A single worker failure affects requests routed to it and makes global search unavailable. There is no replication, quorum, consensus, automatic rebalancing, or guarantee across disk loss; the existing Raft-inspired simulator does not coordinate these worker processes.
+Each worker is a separate OS process and has a separate SQLite file under `.local-cluster/node-N/`. SQLite is the durable source; the HNSW-style graph is rebuilt from committed rows at worker startup. Stopping and restarting a worker on the same host recovers acknowledged writes. One coordinator at a time may own a data directory; an OS file lock prevents concurrent coordinators from opening the same shard files. A `cluster.json` manifest pins the node IDs/order, dimensions, seed, capacity, and routing version. Reopening with a different topology or configuration fails fast because it can hide persisted shards or change request-ID routing; no migration/rebalancing command is provided. Keep the same request ID and payload when retrying an insert after an uncertain response. The test suite exercises these contracts through actual worker processes and HTTP requests. A single worker failure affects writes routed to it and makes global search unavailable. There is no replication, quorum, consensus, automatic rebalancing, or guarantee across disk loss; the existing Raft-inspired simulator does not coordinate these worker processes.
 
+Run a deterministic end-to-end smoke that writes, searches, kills one worker, verifies fail-closed behavior, restarts it, and verifies the same vector ID is recovered. It uses a temporary data directory and prints the expected checkpoints:
+
+```powershell
+.venv\Scripts\python.exe backend\demo_local_cluster.py
+```
+
+```text
+READY workers=2
+WRITE vector_id=node-0:1
+SEARCH found=true
+FAILURE http=503 partial_results=false
+RECOVERY same_vector_id=true
+CLEANUP workers_running=0
+```
+
+The smoke supervises worker processes directly; it does not add failure-control endpoints to the API.
 Run only the process integration tests with:
 
 ```bash

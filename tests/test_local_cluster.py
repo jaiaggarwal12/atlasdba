@@ -4,7 +4,9 @@ from pathlib import Path
 import socket
 import sys
 import tempfile
+import threading
 import unittest
+from unittest import mock
 
 import httpx
 
@@ -28,9 +30,9 @@ class LocalProcessClusterTests(unittest.TestCase):
         self.addCleanup(self.cluster.close)
         self.app = create_coordinator_app(self.cluster)
 
-    def request(self, method, path, **kwargs):
+    def request(self, method, path, *, app=None, **kwargs):
         async def send():
-            transport = httpx.ASGITransport(app=self.app)
+            transport = httpx.ASGITransport(app=app or self.app)
             async with httpx.AsyncClient(transport=transport, base_url="http://coordinator") as client:
                 return await client.request(method, path, **kwargs)
 
@@ -79,7 +81,10 @@ class LocalProcessClusterTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200, response.text)
             inserts[node_id] = response.json()
             self.assertEqual(inserts[node_id]["shard_id"], node_id)
+            self.assertEqual(inserts[node_id]["local_id"], 1)
+            self.assertEqual(inserts[node_id]["vector_id"], f"{node_id}:1")
             self.assertEqual(inserts[node_id]["replicas"], 1)
+        self.assertEqual(len({result["vector_id"] for result in inserts.values()}), 2)
 
         duplicate = self.request(
             "POST",
@@ -92,7 +97,8 @@ class LocalProcessClusterTests(unittest.TestCase):
         )
         self.assertEqual(duplicate.status_code, 200, duplicate.text)
         self.assertEqual(duplicate.json()["status"], "already_inserted")
-        self.assertEqual(duplicate.json()["node_id"], inserts[list(self.cluster.nodes)[0]]["node_id"])
+        self.assertEqual(duplicate.json()["local_id"], inserts[list(self.cluster.nodes)[0]]["local_id"])
+        self.assertEqual(duplicate.json()["vector_id"], inserts[list(self.cluster.nodes)[0]]["vector_id"])
         conflict = self.request(
             "POST",
             "/vectors/insert",
@@ -125,8 +131,9 @@ class LocalProcessClusterTests(unittest.TestCase):
         durable_match = next(
             result for result in restart_search.json()["results"]
             if result["shard_id"] == recovered_node
-            and result["node_id"] == inserts[recovered_node]["node_id"]
+            and result["local_id"] == inserts[recovered_node]["local_id"]
         )
+        self.assertEqual(durable_match["vector_id"], inserts[recovered_node]["vector_id"])
         self.assertEqual(durable_match["metadata"]["node"], recovered_node)
         retried = self.request(
             "POST",
@@ -139,7 +146,7 @@ class LocalProcessClusterTests(unittest.TestCase):
         )
         self.assertEqual(retried.status_code, 200, retried.text)
         self.assertEqual(retried.json()["status"], "already_inserted")
-        self.assertEqual(retried.json()["node_id"], inserts[recovered_node]["node_id"])
+        self.assertEqual(retried.json()["vector_id"], inserts[recovered_node]["vector_id"])
 
         failed_node = list(self.cluster.nodes)[1]
         self.cluster.stop_node(failed_node, graceful=False)
@@ -163,7 +170,8 @@ class LocalProcessClusterTests(unittest.TestCase):
         self.assertEqual(crash_recovery_search.status_code, 200, crash_recovery_search.text)
         self.assertTrue(any(
             result["shard_id"] == failed_node
-            and result["node_id"] == inserts[failed_node]["node_id"]
+            and result["local_id"] == inserts[failed_node]["local_id"]
+            and result["vector_id"] == inserts[failed_node]["vector_id"]
             and result["metadata"]["node"] == failed_node
             for result in crash_recovery_search.json()["results"]
         ))
@@ -184,21 +192,28 @@ class LocalProcessClusterTests(unittest.TestCase):
             data_dir=Path(self.temporary.name) / "timeout-data",
             seed=9,
             max_elements=8,
-            startup_timeout=0.000001,
+            startup_timeout=8.0,
             rpc_timeout=0.2,
         )
         with self.assertRaises(TimeoutError):
-            timed_cluster.start()
-        self.addCleanup(timed_cluster.close)
-        self.assertTrue(all(node.process is None or node.process.poll() is not None for node in timed_cluster.nodes.values()))
+            self.addCleanup(timed_cluster.close)
+            with mock.patch.object(
+                timed_cluster.nodes["node-0"],
+                "wait_ready",
+                side_effect=TimeoutError("injected readiness timeout"),
+            ):
+                timed_cluster.start()
+        self.assertTrue(
+            all(node.process is None or node.process.poll() is not None for node in timed_cluster.nodes.values())
+        )
 
     def test_failed_worker_restart_reaps_new_process(self):
         self.cluster.start()
         node = next(iter(self.cluster.nodes.values()))
         node.stop(graceful=True)
-        node.startup_timeout = 0.000001
         with self.assertRaises(TimeoutError):
-            self.cluster.restart_node(node.node_id)
+            with mock.patch.object(node, "wait_ready", side_effect=TimeoutError("injected readiness timeout")):
+                self.cluster.restart_node(node.node_id)
         self.assertIsNotNone(node.process.poll())
 
     def test_coordinator_lifespan_owns_worker_cleanup(self):
@@ -212,6 +227,99 @@ class LocalProcessClusterTests(unittest.TestCase):
 
         asyncio.run(exercise())
         self.assertTrue(all(node.process.poll() is not None for node in self.cluster.nodes.values()))
+
+    def test_persisted_topology_is_pinned_and_data_directory_is_exclusive(self):
+        data_dir = Path(self.temporary.name) / "pinned-data"
+        first = LocalProcessCluster(
+            node_count=2, dimensions=4, data_dir=data_dir,
+            startup_timeout=8.0, rpc_timeout=1.0,
+        )
+        self.addCleanup(first.close)
+        first.start()
+
+        concurrent = LocalProcessCluster(
+            node_count=2, dimensions=4, data_dir=data_dir,
+            startup_timeout=8.0, rpc_timeout=1.0,
+        )
+        with self.assertRaisesRegex(RuntimeError, "already in use"):
+            concurrent.start()
+        concurrent.close()
+
+        first.close()
+        changed_topology = LocalProcessCluster(
+            node_count=1, dimensions=4, data_dir=data_dir,
+            startup_timeout=8.0, rpc_timeout=1.0,
+        )
+        with self.assertRaisesRegex(ValueError, "configuration differs"):
+            changed_topology.start()
+        changed_topology.close()
+
+    def test_lifecycle_lock_serializes_restart_before_close(self):
+        self.cluster.start()
+        node = next(iter(self.cluster.nodes.values()))
+        original_start = node.start
+        restart_entered = threading.Event()
+        allow_restart_to_finish = threading.Event()
+        failures = []
+
+        def blocked_start():
+            restart_entered.set()
+            if not allow_restart_to_finish.wait(timeout=8.0):
+                raise TimeoutError("test did not release the restart gate")
+            return original_start()
+
+        node.start = blocked_start
+
+        def restart():
+            try:
+                self.cluster.restart_node(node.node_id)
+            except Exception as exc:
+                failures.append(exc)
+
+        def close():
+            try:
+                self.cluster.close()
+            except Exception as exc:
+                failures.append(exc)
+
+        restart_thread = threading.Thread(target=restart)
+        close_thread = threading.Thread(target=close)
+        restart_thread.start()
+        self.assertTrue(restart_entered.wait(timeout=5.0))
+        close_thread.start()
+        allow_restart_to_finish.set()
+        restart_thread.join(timeout=10.0)
+        close_thread.join(timeout=10.0)
+        self.assertFalse(restart_thread.is_alive())
+        self.assertFalse(close_thread.is_alive())
+        self.assertEqual(failures, [])
+        self.assertTrue(
+            all(worker.process is None or worker.process.poll() is not None for worker in self.cluster.nodes.values())
+        )
+
+    def test_capacity_status_is_not_mapped_to_retryable_service_unavailable(self):
+        small_cluster = LocalProcessCluster(
+            node_count=1,
+            dimensions=4,
+            data_dir=Path(self.temporary.name) / "capacity-data",
+            seed=7,
+            max_elements=1,
+            startup_timeout=8.0,
+            rpc_timeout=1.0,
+        )
+        self.addCleanup(small_cluster.close)
+        small_cluster.start()
+        small_app = create_coordinator_app(small_cluster)
+        first = self.request(
+            "POST", "/vectors/insert", app=small_app,
+            json={"request_id": "capacity-first", "vector": [1, 0, 0, 0]},
+        )
+        self.assertEqual(first.status_code, 200, first.text)
+        second = self.request(
+            "POST", "/vectors/insert", app=small_app,
+            json={"request_id": "capacity-second", "vector": [0, 1, 0, 0]},
+        )
+        self.assertEqual(second.status_code, 507, second.text)
 
 
 if __name__ == "__main__":

@@ -8,11 +8,14 @@ import argparse
 import asyncio
 from contextlib import asynccontextmanager
 import hashlib
+import json
+import math
 import os
 from pathlib import Path
 import socket
 import subprocess
 import sys
+import threading
 import time
 from typing import Callable, Optional
 import uuid
@@ -216,6 +219,10 @@ class LocalProcessCluster:
         self.startup_timeout = startup_timeout
         self.rpc_timeout = rpc_timeout
         self.nodes = {}
+        self._lifecycle_lock = threading.RLock()
+        self._started = False
+        self._closing = False
+        self._data_lock_file = None
         allocated_ports = set()
         for index in range(node_count):
             node_id = f"node-{index}"
@@ -242,34 +249,144 @@ class LocalProcessCluster:
         return port
 
     def start(self) -> None:
-        try:
-            for node in self.nodes.values():
-                node.start()
-        except Exception:
+        with self._lifecycle_lock:
+            if self._closing:
+                raise RuntimeError("cluster is closing and cannot be restarted")
+            if self._started:
+                return
+            self._acquire_data_dir_lock()
             try:
-                self.close()
+                self._validate_or_create_manifest()
+                for node in self.nodes.values():
+                    node.start()
+                self._started = True
             except Exception:
-                pass
-            raise
+                self._stop_all_workers()
+                if not any(node.process is not None and node.process.poll() is None for node in self.nodes.values()):
+                    self._release_data_dir_lock()
+                raise
 
     def close(self) -> None:
+        with self._lifecycle_lock:
+            workers_running = any(
+                node.process is not None and node.process.poll() is None
+                for node in self.nodes.values()
+            )
+            if self._closing and not workers_running and self._data_lock_file is None:
+                return
+            self._closing = True
+            errors = self._stop_all_workers()
+            self._started = False
+            # Keep the data-directory lock if any child remains alive; that prevents
+            # a second coordinator from opening the same SQLite files concurrently.
+            if not any(node.process is not None and node.process.poll() is None for node in self.nodes.values()):
+                self._release_data_dir_lock()
+            if errors:
+                failed_nodes = ", ".join(node_id for node_id, _ in errors)
+                raise RuntimeError(f"failed to stop shard workers: {failed_nodes}") from errors[0][1]
+
+    def _stop_all_workers(self) -> list[tuple[str, Exception]]:
         errors = []
         for node in reversed(list(self.nodes.values())):
             try:
                 node.stop(graceful=True)
             except Exception as exc:
                 errors.append((node.node_id, exc))
-        if errors:
-            failed_nodes = ", ".join(node_id for node_id, _ in errors)
-            raise RuntimeError(f"failed to stop shard workers: {failed_nodes}") from errors[0][1]
+        return errors
+
+    def _acquire_data_dir_lock(self) -> None:
+        if self._data_lock_file is not None:
+            return
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        lock_path = self.data_dir / "coordinator.lock"
+        handle = lock_path.open("a+b")
+        handle.seek(0, os.SEEK_END)
+        if handle.tell() == 0:
+            handle.write(b"\0")
+            handle.flush()
+        try:
+            handle.seek(0)
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except (OSError, BlockingIOError) as exc:
+            handle.close()
+            raise RuntimeError(f"data directory is already in use by another coordinator: {self.data_dir}") from exc
+        self._data_lock_file = handle
+
+    def _release_data_dir_lock(self) -> None:
+        handle = self._data_lock_file
+        if handle is None:
+            return
+        try:
+            handle.seek(0)
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        finally:
+            handle.close()
+            self._data_lock_file = None
+
+    def _expected_manifest(self) -> dict:
+        return {
+            "schema_version": 1,
+            "node_ids": list(self.nodes),
+            "dimensions": self.dimensions,
+            "seed": self.seed,
+            "max_elements_per_node": self.max_elements,
+            "routing": "blake2b-request-id-modulo-ordered-node-ids",
+            "routing_version": 1,
+        }
+
+    def _validate_or_create_manifest(self) -> None:
+        manifest_path = self.data_dir / "cluster.json"
+        expected = self._expected_manifest()
+        if manifest_path.exists():
+            try:
+                current = json.loads(manifest_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                raise ValueError(f"cannot read cluster manifest at {manifest_path}") from exc
+            if current != expected:
+                raise ValueError(
+                    "data directory cluster configuration differs from its manifest; "
+                    "refusing to hide shards or break request_id retries"
+                )
+            return
+
+        expected_nodes = set(expected["node_ids"])
+        existing_nodes = {
+            path.name
+            for path in self.data_dir.glob("node-*")
+            if path.is_dir() and (path / "vectors.sqlite3").exists()
+        }
+        if not existing_nodes.issubset(expected_nodes):
+            raise ValueError(
+                "data directory contains shard databases outside the configured node set; "
+                "restore the matching topology before serving"
+            )
+        temporary_path = self.data_dir / f".cluster-{os.getpid()}.tmp"
+        temporary_path.write_text(json.dumps(expected, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        os.replace(temporary_path, manifest_path)
 
     def stop_node(self, node_id: str, *, graceful: bool = True) -> None:
-        self._node(node_id).stop(graceful=graceful)
+        with self._lifecycle_lock:
+            if self._closing or not self._started:
+                raise RuntimeError("cluster is not active")
+            self._node(node_id).stop(graceful=graceful)
 
     def restart_node(self, node_id: str) -> dict:
-        node = self._node(node_id)
-        node.stop(graceful=True)
-        return node.start()
+        with self._lifecycle_lock:
+            if self._closing or not self._started:
+                raise RuntimeError("cluster is not active")
+            node = self._node(node_id)
+            node.stop(graceful=True)
+            return node.start()
 
     def _node(self, node_id: str) -> LocalNodeProcess:
         try:
@@ -327,7 +444,14 @@ def create_coordinator_app(cluster: LocalProcessCluster) -> FastAPI:
                 failed.append(node.node_id)
                 states.append({"node_id": node.node_id, "status": "unavailable"})
             else:
-                states.append(response.json())
+                try:
+                    payload = response.json()
+                    if payload.get("node_id") != node.node_id or payload.get("status") != "ready":
+                        raise ValueError("invalid node health payload")
+                    states.append(payload)
+                except (AttributeError, ValueError):
+                    failed.append(node.node_id)
+                    states.append({"node_id": node.node_id, "status": "unavailable"})
         result = {
             "status": "ready" if not failed else "degraded",
             "coordinator_pid": os.getpid(),
@@ -362,12 +486,36 @@ def create_coordinator_app(cluster: LocalProcessCluster) -> FastAPI:
                 status_code=503,
                 detail={"error": "shard RPC failed", "failed_node_ids": [node_id], "retry_with_same_request_id": True},
             ) from exc
+        if response.status_code == 507:
+            raise HTTPException(
+                status_code=507,
+                detail={"error": "shard capacity reached", "failed_node_ids": [node_id]},
+            )
         if response.status_code >= 500:
-            raise HTTPException(status_code=503, detail={"failed_node_ids": [node_id], "node_detail": response.text})
+            status_code = 503 if response.status_code == 503 else 502
+            raise HTTPException(
+                status_code=status_code,
+                detail={"failed_node_ids": [node_id], "node_detail": response.text,
+                        "retry_with_same_request_id": True},
+            )
         if response.status_code >= 400:
             raise HTTPException(status_code=response.status_code, detail=response.text)
-        result = response.json()
-        result.update({"shard_id": node_id, "routing_version": 1, "replicas": 1})
+        try:
+            result = response.json()
+            local_id = int(result.pop("local_id"))
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            raise HTTPException(
+                status_code=503,
+                detail={"error": "invalid shard response", "failed_node_ids": [node_id],
+                        "retry_with_same_request_id": True},
+            ) from exc
+        result.update({
+            "shard_id": node_id,
+            "local_id": local_id,
+            "vector_id": f"{node_id}:{local_id}",
+            "routing_version": 1,
+            "replicas": 1,
+        })
         return result
 
     @app.post("/vectors/search")
@@ -397,17 +545,35 @@ def create_coordinator_app(cluster: LocalProcessCluster) -> FastAPI:
             if isinstance(response, Exception) or response.status_code != 200:
                 failed.append(node.node_id)
                 continue
-            payload = response.json()
-            total_vectors += int(payload["vector_count"])
-            for result in payload["results"]:
-                result["shard_id"] = node.node_id
-                merged.append(result)
+            try:
+                payload = response.json()
+                if payload.get("node_id") != node.node_id or not isinstance(payload.get("results"), list):
+                    raise ValueError("invalid shard search payload")
+                vector_count = int(payload["vector_count"])
+                shard_results = []
+                for result in payload["results"]:
+                    local_id = int(result["local_id"])
+                    distance = float(result["distance"])
+                    if not math.isfinite(distance):
+                        raise ValueError("non-finite shard distance")
+                    shard_results.append({
+                        "shard_id": node.node_id,
+                        "local_id": local_id,
+                        "vector_id": f"{node.node_id}:{local_id}",
+                        "distance": distance,
+                        "metadata": result["metadata"],
+                    })
+            except (AttributeError, TypeError, ValueError, KeyError):
+                failed.append(node.node_id)
+                continue
+            total_vectors += vector_count
+            merged.extend(shard_results)
         if failed:
             raise HTTPException(
                 status_code=503,
                 detail={"error": "incomplete shard search; partial results withheld", "failed_node_ids": failed},
             )
-        merged.sort(key=lambda item: (item["distance"], item["shard_id"], item["node_id"]))
+        merged.sort(key=lambda item: (item["distance"], item["shard_id"], item["local_id"]))
         return {
             "results": merged[:request.top_k],
             "metadata": {
