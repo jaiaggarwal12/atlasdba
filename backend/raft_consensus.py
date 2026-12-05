@@ -60,7 +60,7 @@ class RaftNode:
 class RaftCluster:
     """
     Simulates a Raft consensus cluster.
-    Implements leader election, log replication, and heartbeats.
+    Models leader election, log entries, and acknowledgments in memory.
     """
 
     def __init__(self, node_ids: List[str]):

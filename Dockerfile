@@ -8,7 +8,7 @@ COPY dashboard/ ./
 RUN npm run build
 
 # Stage 2: Python backend + static files
-FROM python:3.12-slim
+FROM python:3.11.11-slim
 WORKDIR /app
 
 # Install Python dependencies

@@ -1,6 +1,6 @@
 """
-AtlasDBA - Geo-Distributed Vector Database
-Main FastAPI application with WebSocket real-time metrics
+AtlasDBA - in-process vector-search and cluster simulator
+FastAPI application with WebSocket demo metrics
 """
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -37,7 +37,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="AtlasDBA",
-    description="Geo-Distributed Vector Database for Planet-Scale Semantic Search",
+    description="In-process vector-search and cluster-failure simulator with a custom HNSW-style demo index.",
     version="1.0.0",
     lifespan=lifespan,
 )

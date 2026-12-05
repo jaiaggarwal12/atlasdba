@@ -1,7 +1,7 @@
 {
   "name": "atlasdba",
   "version": "1.0.0",
-  "description": "Geo-Distributed Vector Database for Planet-Scale Semantic Search",
+  "description": "In-process vector-search and cluster-failure simulator",
   "private": true,
   "scripts": {
     "build:dashboard": "cd dashboard && npm install && npm run build",

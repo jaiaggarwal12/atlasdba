@@ -51,7 +51,7 @@ export default function ClusterOverview({ metrics, cluster }) {
 
       {/* Cluster Topology */}
       <div className="bg-gray-900/50 border border-indigo-900/20 rounded-xl p-6">
-        <h2 className="text-lg font-semibold text-white mb-4">Cluster Topology</h2>
+        <h2 className="text-lg font-semibold text-white mb-4">Simulated Cluster Topology</h2>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {Object.entries(regions).map(([region, nodeIds]) => (
             <RegionCard

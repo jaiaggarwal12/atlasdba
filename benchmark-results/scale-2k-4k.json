@@ -1,0 +1,222 @@
+{
+  "schema_version": 1,
+  "generated_at_utc": "2026-12-04T20:17:42.224864+00:00",
+  "project": "AtlasDBA custom in-process HNSW-style index",
+  "environment": {
+    "python_version": "3.13.15",
+    "numpy_version": "2.5.3",
+    "platform": "Windows-11-10.0.26200-SP0",
+    "machine": "AMD64",
+    "processor": "Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",
+    "logical_cpu_count": 20
+  },
+  "metric_definitions": {
+    "ground_truth": "float64 exact cosine distance over the same float32 corpus; stable ID breaks ties",
+    "recall_at_k": "mean strict-ID overlap / min(k, eligible corpus size); no eligible items => null",
+    "tie_policy": "strict IDs; exact ties sort by ascending stable vector ID",
+    "filter_policy": "metadata post-filter with fixed 4x candidate oversampling; not native filtered HNSW",
+    "latency": "per-query ANN call plus post-filter if enabled; excludes exact oracle and graph build",
+    "throughput": "measured serial ANN batch wall time / query count; excludes exact oracle, warmup, and graph build",
+    "percentiles": "nearest-rank, sorted[ceil(p * n) - 1]"
+  },
+  "sweep": {
+    "sizes": [
+      2048,
+      4096
+    ],
+    "dimensions": [
+      64
+    ],
+    "k_values": [
+      10
+    ],
+    "ef_values": [
+      50
+    ],
+    "M_values": [
+      8
+    ],
+    "ef_construction_values": [
+      100
+    ],
+    "query_count": 20,
+    "warmup_queries": 3,
+    "seed": 2026
+  },
+  "datasets": [
+    {
+      "corpus_size": 2048,
+      "dimensions": 64,
+      "query_count": 20,
+      "corpus_seed": 2026,
+      "query_seed": 2027,
+      "graph_seed": 2028,
+      "distribution": "independent standard-normal vectors, row-normalized for cosine",
+      "metadata_filter": "group alternates by stable vector ID: even / odd"
+    },
+    {
+      "corpus_size": 4096,
+      "dimensions": 64,
+      "query_count": 20,
+      "corpus_seed": 2026,
+      "query_seed": 2027,
+      "graph_seed": 2028,
+      "distribution": "independent standard-normal vectors, row-normalized for cosine",
+      "metadata_filter": "group alternates by stable vector ID: even / odd"
+    }
+  ],
+  "runs": [
+    {
+      "k": 10,
+      "M": 8,
+      "ef_construction": 100,
+      "requested_ef": 50,
+      "effective_ef": 50,
+      "filter": {
+        "mode": "none",
+        "value": null
+      },
+      "candidate_k": 10,
+      "candidate_oversample": 1,
+      "recall_at_k": 0.875,
+      "recall_query_count": 20,
+      "mean_returned": 10.0,
+      "underfilled_query_count": 0,
+      "latency_ms": {
+        "p50": 2.2195,
+        "p95": 3.1297,
+        "p99": 3.3554,
+        "percentile_method": "nearest rank: sorted[ceil(p * n) - 1]"
+      },
+      "throughput_qps": 430.1122,
+      "throughput_batch_seconds": 0.0465,
+      "throughput_scope": "serial ANN call batch; includes post-filter when configured; excludes exact oracle, warmup, and graph build",
+      "query_count": 20,
+      "warmup_query_count": 3,
+      "query_latencies_ms": [
+        2.1458,
+        2.2195,
+        2.2084,
+        3.0458,
+        1.7932,
+        2.2325,
+        2.2958,
+        2.2763,
+        2.7125,
+        3.1297,
+        3.3554,
+        1.7943,
+        2.2051,
+        2.1016,
+        2.2128,
+        2.7648,
+        2.2636,
+        2.1983,
+        2.4682,
+        2.1745
+      ],
+      "corpus_size": 2048,
+      "dimensions": 64,
+      "corpus_seed": 2026,
+      "query_seed": 2027,
+      "graph_seed": 2028,
+      "distribution": "independent standard-normal vectors, row-normalized for cosine",
+      "metadata_filter": "group alternates by stable vector ID: even / odd",
+      "index_build_seconds": 7.756297
+    },
+    {
+      "k": 10,
+      "M": 8,
+      "ef_construction": 100,
+      "requested_ef": 50,
+      "effective_ef": 50,
+      "filter": {
+        "mode": "none",
+        "value": null
+      },
+      "candidate_k": 10,
+      "candidate_oversample": 1,
+      "recall_at_k": 0.74,
+      "recall_query_count": 20,
+      "mean_returned": 10.0,
+      "underfilled_query_count": 0,
+      "latency_ms": {
+        "p50": 2.6835,
+        "p95": 3.2696,
+        "p99": 3.3872,
+        "percentile_method": "nearest rank: sorted[ceil(p * n) - 1]"
+      },
+      "throughput_qps": 364.6421,
+      "throughput_batch_seconds": 0.054848,
+      "throughput_scope": "serial ANN call batch; includes post-filter when configured; excludes exact oracle, warmup, and graph build",
+      "query_count": 20,
+      "warmup_query_count": 3,
+      "query_latencies_ms": [
+        2.5589,
+        2.7338,
+        2.9836,
+        3.3872,
+        2.6686,
+        2.5825,
+        2.6835,
+        2.4859,
+        2.5215,
+        3.2696,
+        2.8044,
+        2.6095,
+        3.1153,
+        2.526,
+        3.028,
+        2.9372,
+        2.7779,
+        2.7536,
+        2.5058,
+        2.6192
+      ],
+      "corpus_size": 4096,
+      "dimensions": 64,
+      "corpus_seed": 2026,
+      "query_seed": 2027,
+      "graph_seed": 2028,
+      "distribution": "independent standard-normal vectors, row-normalized for cosine",
+      "metadata_filter": "group alternates by stable vector ID: even / odd",
+      "index_build_seconds": 17.689871
+    }
+  ],
+  "source": {
+    "git_head": "17a5595697b692f7fb73a428717095f236ba2434",
+    "working_tree_dirty": true,
+    "source_sha256": "e6168436bcbd0f13bc9379727347d703bcbf61b42f272b99d89711c6c1d645b8",
+    "source_files": [
+      "backend/evaluate_search.py",
+      "backend/vector_engine.py"
+    ]
+  },
+  "invocation": {
+    "python_executable": "C:\\Users\\jaiag\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+    "arguments": [
+      "--sizes",
+      "2048,4096",
+      "--dimensions",
+      "64",
+      "--k-values",
+      "10",
+      "--ef-values",
+      "50",
+      "--m-values",
+      "8",
+      "--ef-construction-values",
+      "100",
+      "--queries",
+      "20",
+      "--warmup-queries",
+      "3",
+      "--seed",
+      "2026",
+      "--filters",
+      "none",
+      "--output",
+      "benchmark-results/scale-2k-4k.json"
+    ]
+  }
+}

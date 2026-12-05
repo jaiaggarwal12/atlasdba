@@ -1,0 +1,153 @@
+{
+  "schema_version": 1,
+  "generated_at_utc": "2026-12-04T20:15:32.144358+00:00",
+  "project": "AtlasDBA custom in-process HNSW-style index",
+  "environment": {
+    "python_version": "3.13.15",
+    "numpy_version": "2.5.3",
+    "platform": "Windows-11-10.0.26200-SP0",
+    "machine": "AMD64",
+    "processor": "Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",
+    "logical_cpu_count": 20
+  },
+  "metric_definitions": {
+    "ground_truth": "float64 exact cosine distance over the same float32 corpus; stable ID breaks ties",
+    "recall_at_k": "mean strict-ID overlap / min(k, eligible corpus size); no eligible items => null",
+    "tie_policy": "strict IDs; exact ties sort by ascending stable vector ID",
+    "filter_policy": "metadata post-filter with fixed 4x candidate oversampling; not native filtered HNSW",
+    "latency": "per-query ANN call plus post-filter if enabled; excludes exact oracle and graph build",
+    "throughput": "measured serial ANN batch wall time / query count; excludes exact oracle, warmup, and graph build",
+    "percentiles": "nearest-rank, sorted[ceil(p * n) - 1]"
+  },
+  "sweep": {
+    "sizes": [
+      128
+    ],
+    "dimensions": [
+      32
+    ],
+    "k_values": [
+      5
+    ],
+    "ef_values": [
+      20
+    ],
+    "M_values": [
+      8
+    ],
+    "ef_construction_values": [
+      50
+    ],
+    "query_count": 20,
+    "warmup_queries": 3,
+    "seed": 2026
+  },
+  "datasets": [
+    {
+      "corpus_size": 128,
+      "dimensions": 32,
+      "query_count": 20,
+      "corpus_seed": 2026,
+      "query_seed": 2027,
+      "graph_seed": 2028,
+      "distribution": "independent standard-normal vectors, row-normalized for cosine",
+      "metadata_filter": "group alternates by stable vector ID: even / odd"
+    }
+  ],
+  "runs": [
+    {
+      "k": 5,
+      "M": 8,
+      "ef_construction": 50,
+      "requested_ef": 20,
+      "effective_ef": 20,
+      "filter": {
+        "mode": "none",
+        "value": null
+      },
+      "candidate_k": 5,
+      "candidate_oversample": 1,
+      "recall_at_k": 0.99,
+      "recall_query_count": 20,
+      "mean_returned": 5.0,
+      "underfilled_query_count": 0,
+      "latency_ms": {
+        "p50": 0.4863,
+        "p95": 0.704,
+        "p99": 0.7723,
+        "percentile_method": "nearest rank: sorted[ceil(p * n) - 1]"
+      },
+      "throughput_qps": 1778.9321,
+      "throughput_batch_seconds": 0.011243,
+      "throughput_scope": "serial ANN call batch; includes post-filter when configured; excludes exact oracle, warmup, and graph build",
+      "query_count": 20,
+      "warmup_query_count": 3,
+      "query_latencies_ms": [
+        0.5163,
+        0.5066,
+        0.4886,
+        0.4747,
+        0.4863,
+        0.4119,
+        0.4352,
+        0.4454,
+        0.4634,
+        0.5615,
+        0.7723,
+        0.704,
+        0.5417,
+        0.3989,
+        0.5144,
+        0.6511,
+        0.1791,
+        0.1595,
+        0.4885,
+        0.4772
+      ],
+      "corpus_size": 128,
+      "dimensions": 32,
+      "corpus_seed": 2026,
+      "query_seed": 2027,
+      "graph_seed": 2028,
+      "distribution": "independent standard-normal vectors, row-normalized for cosine",
+      "metadata_filter": "group alternates by stable vector ID: even / odd",
+      "index_build_seconds": 0.130867
+    }
+  ],
+  "source": {
+    "git_head": "17a5595697b692f7fb73a428717095f236ba2434",
+    "working_tree_dirty": true,
+    "source_sha256": "e6168436bcbd0f13bc9379727347d703bcbf61b42f272b99d89711c6c1d645b8",
+    "source_files": [
+      "backend/evaluate_search.py",
+      "backend/vector_engine.py"
+    ]
+  },
+  "invocation": {
+    "python_executable": "C:\\Users\\jaiag\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+    "arguments": [
+      "--sizes",
+      "128",
+      "--dimensions",
+      "32",
+      "--k-values",
+      "5",
+      "--ef-values",
+      "20",
+      "--m-values",
+      "8",
+      "--ef-construction-values",
+      "50",
+      "--queries",
+      "20",
+      "--warmup-queries",
+      "3",
+      "--seed",
+      "2026",
+      "--filters",
+      "none",
+      "--output",
+      "benchmark-results/quick-recheck.json"
+    ]
+  }
+}

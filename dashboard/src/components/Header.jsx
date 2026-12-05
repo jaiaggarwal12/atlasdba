@@ -14,8 +14,11 @@ export default function Header({ connected, metrics }) {
           </div>
           <div>
             <h1 className="text-lg font-bold text-white tracking-tight">AtlasDBA</h1>
-            <p className="text-xs text-gray-500">Geo-Distributed Vector Database</p>
+            <p className="text-xs text-gray-500">In-Process Cluster Simulator</p>
           </div>
+          <span className="rounded-full border border-amber-800/50 bg-amber-950/40 px-2 py-1 text-[10px] font-semibold tracking-wide text-amber-300">
+            SIMULATED
+          </span>
         </div>
 
         {/* Status Bar */}

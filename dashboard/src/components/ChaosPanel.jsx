@@ -57,7 +57,7 @@ export default function ChaosPanel({ cluster, apiBase }) {
       <div className="flex items-center justify-between">
         <h2 className="text-lg font-semibold text-white flex items-center gap-2">
           <AlertTriangle className="w-5 h-5 text-amber-400" />
-          Chaos Engineering
+          Failure Simulation
         </h2>
         <div className="flex gap-2">
           <button

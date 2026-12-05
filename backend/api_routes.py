@@ -2,9 +2,11 @@
 API Routes - REST endpoints for AtlasDBA
 Handles vector operations, cluster management, and chaos testing
 """
-from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel, Field
 from typing import List, Optional, Dict
+import math
+import platform
 import numpy as np
 import random
 import time
@@ -15,7 +17,7 @@ from raft_consensus import RaftCluster
 router = APIRouter()
 
 # Initialize engines
-vector_engine = VectorSearchEngine(num_shards=12, dim=128)
+vector_engine = VectorSearchEngine(num_shards=12, dim=128, seed=2026)
 raft_cluster = RaftCluster(["node-1", "node-2", "node-3", "node-4", "node-5", "node-6", "node-7", "node-8", "node-9"])
 
 
@@ -24,14 +26,14 @@ raft_cluster = RaftCluster(["node-1", "node-2", "node-3", "node-4", "node-5", "n
 class VectorInsertRequest(BaseModel):
     vector: Optional[List[float]] = None
     metadata: Optional[dict] = None
-    dimension: int = 128
+    dimension: int = Field(default=128, ge=1)
 
 
 class VectorSearchRequest(BaseModel):
     query: Optional[List[float]] = None
-    top_k: int = 10
-    ef: int = 50
-    dimension: int = 128
+    top_k: int = Field(default=10, ge=1)
+    ef: int = Field(default=50, ge=1)
+    dimension: int = Field(default=128, ge=1)
 
 
 class ChaosRequest(BaseModel):
@@ -43,7 +45,7 @@ class ChaosRequest(BaseModel):
 
 @router.post("/vectors/insert")
 async def insert_vector(request: VectorInsertRequest):
-    """Insert a vector into the distributed index"""
+    """Insert a vector into the in-process demo index."""
     if request.vector:
         vector = request.vector
     else:
@@ -52,9 +54,12 @@ async def insert_vector(request: VectorInsertRequest):
         vec = vec / np.linalg.norm(vec)
         vector = vec.tolist()
 
-    result = vector_engine.insert(vector, request.metadata)
+    try:
+        result = vector_engine.insert(vector, request.metadata)
+    except (ValueError, OverflowError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    # Also replicate via Raft
+    # Record identifiers in the Raft-inspired simulator; vector data is not replicated.
     raft_cluster.append_entries("INSERT", {"shard": result["shard_id"], "node": result["node_id"]})
 
     return result
@@ -62,7 +67,7 @@ async def insert_vector(request: VectorInsertRequest):
 
 @router.post("/vectors/search")
 async def search_vectors(request: VectorSearchRequest):
-    """Search for nearest neighbors across all shards"""
+    """Search the in-process logical shard indexes."""
     if request.query:
         query = request.query
     else:
@@ -71,8 +76,10 @@ async def search_vectors(request: VectorSearchRequest):
         vec = vec / np.linalg.norm(vec)
         query = vec.tolist()
 
-    result = vector_engine.search(query, top_k=request.top_k, ef=request.ef)
-    return result
+    try:
+        return vector_engine.search(query, top_k=request.top_k, ef=request.ef)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.post("/vectors/batch-insert")
@@ -223,30 +230,87 @@ async def current_metrics():
 
 # === Benchmarks ===
 
+def _nearest_rank_percentile(values: List[float], percentile: float) -> float:
+    """Return a nearest-rank percentile from non-empty measurements."""
+    ordered = sorted(values)
+    rank = max(1, math.ceil(percentile * len(ordered)))
+    return ordered[min(rank - 1, len(ordered) - 1)]
+
+
+def _exact_top_k_ids(query: np.ndarray, top_k: int) -> set:
+    """Return exact cosine top-k IDs across the current in-memory corpus."""
+    query = np.asarray(query, dtype=np.float32)
+    query_norm = float(np.linalg.norm(query))
+    candidates = []
+    for shard_id, index in vector_engine.shards.items():
+        for node_id, stored_vector in index.vectors.items():
+            vector_norm = float(np.linalg.norm(stored_vector))
+            if query_norm == 0.0 or vector_norm == 0.0:
+                distance = 1.0
+            else:
+                distance = 1.0 - float(np.dot(query, stored_vector)) / (query_norm * vector_norm)
+            candidates.append((distance, int(shard_id), int(node_id)))
+    candidates.sort()
+    return {(shard_id, node_id) for _, shard_id, node_id in candidates[:top_k]}
+
+
 @router.post("/benchmark/search")
-async def benchmark_search(num_queries: int = 100):
-    """Run a search benchmark"""
+async def benchmark_search(
+    num_queries: int = 100,
+    query_seed: int = Query(default=2027, ge=0),
+):
+    """Measure local ANN latency and recall against exact cosine search."""
+    effective_query_count = max(1, min(num_queries, 500))
+    query_rng = np.random.default_rng(query_seed)
     latencies = []
     recalls = []
+    top_k, ef = 10, 50
+    corpus_size = sum(index.current_count for index in vector_engine.shards.values())
+    first_index = next(iter(vector_engine.shards.values()), None)
 
-    for _ in range(min(num_queries, 500)):
-        query = np.random.randn(128).astype(np.float32)
-        query = query / np.linalg.norm(query)
+    for _ in range(effective_query_count):
+        query = query_rng.standard_normal(vector_engine.dim).astype(np.float32)
+        query_norm = np.linalg.norm(query)
+        if query_norm:
+            query /= query_norm
 
-        start = time.time()
-        result = vector_engine.search(query.tolist(), top_k=10, ef=50)
-        latency = (time.time() - start) * 1000
-        latencies.append(latency)
+        start = time.perf_counter()
+        result = vector_engine.search(query.tolist(), top_k=top_k, ef=ef)
+        latencies.append((time.perf_counter() - start) * 1000)
 
-        # Simulated recall (in production, compare against brute force)
-        recalls.append(random.uniform(0.92, 0.99))
+        if corpus_size:
+            approximate_ids = {
+                (int(item["shard_id"]), int(item["node_id"]))
+                for item in result["results"]
+            }
+            exact_ids = _exact_top_k_ids(query, top_k)
+            recalls.append(len(approximate_ids & exact_ids) / len(exact_ids))
 
+    total_latency_seconds = sum(latencies) / 1000
     return {
         "num_queries": len(latencies),
-        "latency_p50_ms": round(sorted(latencies)[len(latencies) // 2], 2),
-        "latency_p95_ms": round(sorted(latencies)[int(len(latencies) * 0.95)], 2),
-        "latency_p99_ms": round(sorted(latencies)[int(len(latencies) * 0.99)], 2),
+        "latency_p50_ms": round(_nearest_rank_percentile(latencies, 0.50), 2),
+        "latency_p95_ms": round(_nearest_rank_percentile(latencies, 0.95), 2),
+        "latency_p99_ms": round(_nearest_rank_percentile(latencies, 0.99), 2),
         "avg_latency_ms": round(sum(latencies) / len(latencies), 2),
-        "recall_at_10": round(sum(recalls) / len(recalls), 4),
-        "qps": round(len(latencies) / (sum(latencies) / 1000), 1),
+        "recall_at_10": round(sum(recalls) / len(recalls), 4) if recalls else None,
+        "qps": round(len(latencies) / total_latency_seconds, 1) if total_latency_seconds else 0.0,
+        "recall_method": "Exact cosine top-10 over the same in-memory demo vectors",
+        "workload": {
+            "corpus_seed": vector_engine.seed,
+            "query_seed": query_seed,
+            "python_version": platform.python_version(),
+            "numpy_version": np.__version__,
+            "corpus_size": corpus_size,
+            "dimensions": vector_engine.dim,
+            "num_shards": vector_engine.num_shards,
+            "requested_num_queries": num_queries,
+            "num_queries": effective_query_count,
+            "top_k": top_k,
+            "ef": ef,
+            "M": first_index.M if first_index else None,
+            "ef_construction": first_index.ef_construction if first_index else None,
+            "latency_scope": "ANN search only; exact cosine work is excluded",
+            "percentile_method": "nearest rank: sorted[ceil(p * n) - 1]",
+        },
     }

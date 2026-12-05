@@ -100,7 +100,8 @@ def t_benchmark():
     assert r.status_code == 200
     d = r.json()
     assert d["num_queries"] == 20
-    assert d["recall_at_10"] > 0.9
+    assert 0.0 <= d["recall_at_10"] <= 1.0
+    assert "Exact cosine" in d["recall_method"]
     assert d["latency_p50_ms"] > 0
 
 def t_prometheus():

@@ -1,0 +1,37 @@
+name: Backend tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install backend dependencies
+        run: python -m pip install -r backend/requirements.txt
+      - name: Run focused tests
+        run: python -m unittest discover -s tests -v
+
+  ann-comparison-smoke:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11.11"
+      - name: Install backend and optional benchmark dependencies
+        run: python -m pip install -r backend/requirements.txt -r backend/requirements-benchmark.txt
+      - name: Run small exact-vs-ANN comparison smoke
+        run: python backend/compare_ann.py --size 64 --dimensions 16 --queries 8 --warmup-queries 1 --k 10 --m 8 --ef-construction 32 --ef-values 8,16 --seed 2026

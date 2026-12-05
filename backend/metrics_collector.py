@@ -17,7 +17,7 @@ class MetricPoint:
 
 
 class MetricsCollector:
-    """Collects real-time metrics from the cluster for dashboard visualization"""
+    """Builds simulated cluster metrics for dashboard visualization."""
 
     def __init__(self, cluster_manager):
         self.cluster = cluster_manager
